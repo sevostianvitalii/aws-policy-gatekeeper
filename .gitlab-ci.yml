@@ -1,0 +1,43 @@
+stages:
+  - lint
+  - test
+
+variables:
+  OPA_VERSION: "v0.61.0"
+  TF_VERSION: "1.7.0"
+
+.install_conftest: &install_conftest
+  - wget https://github.com/open-policy-agent/conftest/releases/download/${OPA_VERSION}/conftest_${OPA_VERSION}_linux_amd64.tar.gz
+  - tar xzf conftest_${OPA_VERSION}_linux_amd64.tar.gz
+  - mv conftest /usr/local/bin/
+
+lint_rego:
+  stage: lint
+  image: alpine:latest
+  before_script:
+    - *install_conftest
+  script:
+    - conftest verify --policy policies/opa/
+
+lint_yaml:
+  stage: lint
+  image: python:3.9-slim
+  script:
+    - pip install yamllint
+    - yamllint policies/custodian/*.yaml
+
+# Self-Test: Validate the example Terraform plan in this repo against our own policies
+test_policies:
+  stage: test
+  image: hashicorp/terraform:${TF_VERSION}
+  before_script:
+    - apk add --no-cache curl tar
+    - *install_conftest
+  script:
+    - cd terraform
+    - terraform init -backend=false
+    # Generate a dummy plan for testing. 
+    # In a real pipeline, you'd want scenarios that explicitly PASS and scenarios that FAIL.
+    - terraform plan -out=tfplan.binary
+    - terraform show -json tfplan.binary > tfplan.json
+    - conftest test tfplan.json -p ../policies/opa/

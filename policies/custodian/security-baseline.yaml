@@ -1,0 +1,143 @@
+policies:
+  - name: iam-user-unused-credentials
+    resource: iam-user
+    comment: |
+      Find keys unused for 90 days. 
+      In real usage, you might add 'actions: [delete]' or 'notify'.
+    filters:
+      - type: credential
+        key: access_keys.last_used_date
+        value_type: age
+        value: 90
+        op: ge
+
+  - name: iam-policy-no-admin
+    resource: iam-policy
+    mode:
+      type: cloudtrail
+      events:
+        - source: iam.amazonaws.com
+          event: CreatePolicy
+          ids: "responseElements.policy.policyId"
+    comment: |
+      Triggered when a Policy is created. 
+      Checks if it has AdministratorAccess permissions.
+      In a real scenario, you would filter by the user who created it (e.g., not 'AdminRole').
+    filters:
+      - type: value
+        key: PolicyName
+        op: not-in
+        value: ["AdministratorAccess"]
+      - type: has-allow-all
+    actions:
+      - delete
+
+  - name: iam-attach-deny-full-access
+    resource: iam-role
+    mode:
+      type: cloudtrail
+      events:
+        - source: iam.amazonaws.com
+          event: AttachRolePolicy
+          ids: "requestParameters.roleName"
+    comment: |
+      Triggered when a Policy is attached to a Role.
+      Prevents attaching 'AdministratorAccess' to roles.
+    filters:
+      - type: event
+        key: "requestParameters.policyArn"
+        value: "arn:aws:iam::aws:policy/AdministratorAccess"
+    actions:
+      - type: notify
+        transport:
+          type: sqs
+          queue: https://sqs.us-east-1.amazonaws.com/123456789012/custodian-queue
+        subject: "Violation: Admin Access Attached"
+
+  - name: iam-user-console-mfa-missing
+    resource: iam-user
+    comment: |
+      Find console users who do NOT have MFA enabled.
+    filters:
+      - type: credential
+        key: password_enabled
+        value: true
+      - type: credential
+        key: mfa_active
+        value: false
+    actions:
+      - type: notify
+        transport:
+          type: sqs
+          queue: https://sqs.us-east-1.amazonaws.com/123456789012/custodian-queue
+        subject: "Security Alert: User has Console Access without MFA"
+
+  - name: root-account-activity
+    resource: account
+    mode:
+      type: cloudtrail
+      events:
+        - source: "signin.amazonaws.com"
+          event: "ConsoleLogin"
+    filters:
+      - type: event
+        key: "userIdentity.type"
+        value: "Root"
+    actions:
+      - type: notify
+        transport:
+          type: sqs
+          queue: https://sqs.us-east-1.amazonaws.com/123456789012/custodian-queue
+        subject: "CRITICAL: Root Account Login Detected"
+
+  - name: account-mfa-enabled
+    resource: account
+    filters:
+       - type: check-mfa-enabled
+         enabled: false 
+    comment: |
+      Checks if the root account has MFA enabled.
+
+  - name: security-group-ingress-open
+    resource: security-group
+    comment: |
+      Detect and Revoke 0.0.0.0/0 ingress on port 22 (SSH) and 3389 (RDP).
+    filters:
+      - type: ingress
+        Cidr:
+          value: "0.0.0.0/0"
+        Ports: [22, 3389]
+    actions:
+      - type: remove-permissions
+        ingress: matched
+
+  - name: s3-block-public
+    resource: s3
+    comment: |
+      Detect Buckets with Public Access and block them.
+    filters:
+      - type: cross-account
+    actions:
+      - type: set-public-block
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+
+  - name: ec2-public-ip-check
+    resource: ec2
+    comment: |
+      Alert on EC2 instances running with Public IPs.
+    filters:
+      - type: value
+        key: PublicIpAddress
+        value: not-null
+      - state: running
+    actions:
+      - type: notify
+        transport:
+          type: sqs
+          queue: https://sqs.us-east-1.amazonaws.com/123456789012/custodian-queue
+        subject: "Alert: EC2 Instance with Public IP detected"
+
+
